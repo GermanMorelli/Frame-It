@@ -27,6 +27,28 @@ export function annotatorScript({ origin, pageUrl }: AnnotatorOptions): string {
   var ORIGIN = ${JSON.stringify(origin)};
   var MIRROR = ${JSON.stringify(MIRROR_PREFIX)};
   var PAGE = ${JSON.stringify(pageUrl)};
+
+  // La ruta calcada (/_sitio/https/host/ruta) solo le sirve al navegador para
+  // resolver lo relativo; el sitio no debe verla. Un router que lee
+  // location.pathname tal cual —el casero de una SPA de Vite, React Router sin
+  // basename— no reconoce /_sitio/… y pinta su propio 404. Esto corre en <head>,
+  // antes que cualquier script del sitio (los de módulo van diferidos), así que
+  // para cuando arranca su router la dirección ya es la del original.
+  //
+  // Lo que el sitio resuelva después contra la URL del documento cae en nuestra
+  // raíz y lo reconduce la cookie mk_target (proxy.ts), igual que ya ocurría con
+  // las rutas absolutas que construye su JavaScript.
+  (function () {
+    if (location.pathname.indexOf(MIRROR + "/") !== 0) return;
+    try {
+      var real = new URL(PAGE);
+      history.replaceState(history.state, "", real.pathname + real.search + location.hash);
+    } catch (err) {
+      // Sin poder reescribir la dirección se queda la calcada: el sitio que no
+      // enruta por pathname sigue funcionando como antes.
+    }
+  })();
+
   var INK = "#0d1400";
   var LIME = "#aaff00";
   var STONE = "#838976";
