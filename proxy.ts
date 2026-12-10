@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { hasSessionCookie, redirectWith, withSession } from "@/lib/supabase/proxy";
-import { MIRROR_PREFIX, mirrorTarget } from "@/lib/mirror";
+import { MIRROR_PREFIX, mirrorPath, mirrorTarget } from "@/lib/mirror";
 import { TARGET_HEADER } from "@/lib/target-header";
 import { isGuest } from "@/lib/user";
 
@@ -72,6 +72,26 @@ export default async function proxy(request: NextRequest) {
 
   if (isOwnAsset(pathname)) return NextResponse.next();
 
+  // Un documento que se carga dentro de un iframe fuera de la ruta calcada es el
+  // sitio revisado recargándose: el anotador le cambia la dirección a la del
+  // original (/_sitio/https/host/ruta → /ruta) para que su router la entienda, y
+  // "volver a cargar marco" pide esa dirección en nuestro origen. Si es / o
+  // /proyectos, sin esto se abriría Frame It dentro de su propia vista previa.
+  // La app solo embebe rutas calcadas (SitePreview), así que nada nuestro llega
+  // aquí. Se devuelve a la ruta calcada, que vuelve a llevar el destino escrito.
+  if (
+    request.headers.get("sec-fetch-dest") === "iframe" &&
+    !pathname.startsWith(`${MIRROR_PREFIX}/`) &&
+    !pathname.startsWith("/api/")
+  ) {
+    const absolute = cookieTarget(request);
+    if (absolute) {
+      return NextResponse.redirect(new URL(mirrorPath(absolute), request.url), {
+        headers: { "cache-control": "no-store" },
+      });
+    }
+  }
+
   // El acceso y la vuelta del correo de confirmación: sin sesión, pero refrescando
   // cookies, que es donde se materializa la que acaba de crearse.
   //
@@ -138,17 +158,23 @@ export default async function proxy(request: NextRequest) {
   // Lo que se sale del prefijo: rutas absolutas que el JavaScript del sitio pide en
   // ejecución (`/api/datos`, `/assets/logo.png`) y que aterrizan en nuestra raíz.
   // Para esas queda la cookie, que es lo único que recuerda cuál era el sitio.
+  const absolute = cookieTarget(request);
+  return absolute ? toProxy(request, absolute) : NextResponse.next();
+}
+
+/**
+ * La URL del sitio revisado a la que corresponde esta petición, según la cookie
+ * que deja /api/proxy. Null si no hay cookie o no forma una URL válida.
+ */
+function cookieTarget(request: NextRequest): string | null {
   const target = request.cookies.get("mk_target")?.value;
-  if (!target) return NextResponse.next();
-
-  let absolute: string;
+  if (!target) return null;
+  const { pathname, search } = request.nextUrl;
   try {
-    absolute = new URL(pathname + search, decodeURIComponent(target)).toString();
+    return new URL(pathname + search, decodeURIComponent(target)).toString();
   } catch {
-    return NextResponse.next();
+    return null;
   }
-
-  return toProxy(request, absolute);
 }
 
 /**
